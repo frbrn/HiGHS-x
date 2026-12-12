@@ -67,13 +67,45 @@ static RatiotestResult ratiotest_twopass(Runtime& runtime, const QpVector& p,
 
   RatiotestResult result = res1;
 
-  double max_pivot = 0;
-  if (res1.limitingconstraint != -1) {
-    if ((int)result.limitingconstraint < runtime.instance.num_con) {
-      max_pivot = rowmove.value[result.limitingconstraint];
-    } else {
-      max_pivot = p.value[result.limitingconstraint - runtime.instance.num_con];
+  const HighsInt first = res1.limitingconstraint;
+  double max_pivot = first < runtime.instance.num_con
+                         ? rowmove.value[first]
+                         : p.value[first - runtime.instance.num_con];
+
+  // The original second pass visits rows then variables in ascending
+  // index order. Its >= comparison picks the last equal-magnitude pivot.
+  // Reproduce that order explicitly even with unsorted sparse indices.
+  if (size_t(p.num_nz) + rowmove.num_nz <
+      (size_t(runtime.instance.num_con) + runtime.instance.num_var) / 8) {
+    HighsInt chosen_rank = -1;
+    auto consider = [&](HighsInt rank, double x, double d, double lo,
+                        double up) {
+      const double mag = fabs(d);
+      if (mag < fabs(max_pivot) ||
+          (mag == fabs(max_pivot) && rank <= chosen_rank))
+        return;
+      double a = step(x, d, lo, up, runtime.settings.ratiotest_t);
+      if (a <= res1.alpha) {
+        max_pivot = d;
+        chosen_rank = rank;
+        result.limitingconstraint = rank;
+        result.alpha = a;
+        result.nowactiveatlower = d < 0;
+      }
+    };
+    for (HighsInt k = 0; k < rowmove.num_nz; ++k) {
+      HighsInt i = rowmove.index[k];
+      consider(i, runtime.rowactivity.value[i], rowmove.value[i],
+               runtime.instance.con_lo[i], runtime.instance.con_up[i]);
     }
+    for (HighsInt k = 0; k < p.num_nz; ++k) {
+      HighsInt i = p.index[k];
+      consider(runtime.instance.num_con + i, runtime.primal.value[i],
+               p.value[i], runtime.instance.var_lo[i],
+               runtime.instance.var_up[i]);
+    }
+    result.alpha = fmax(result.alpha, 0.0);
+    return result;
   }
 
   for (HighsInt i = 0; i < runtime.instance.num_con; i++) {

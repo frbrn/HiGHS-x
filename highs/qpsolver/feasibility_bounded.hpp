@@ -8,8 +8,61 @@
 #ifndef __SRC_LIB_FEASIBILITYBOUNDED_HPP__
 #define __SRC_LIB_FEASIBILITYBOUNDED_HPP__
 
+#include <algorithm>
+
 #include "Highs.h"
 #include "qpsolver/a_asm.hpp"
+
+// Solve with an explicit SPD band, in the same summation order as
+// the full triangular loops. Caller handles the existing diagonal case.
+static bool solveBandedStart(const MatrixBase& q, HighsInt n, HighsInt bw,
+                             QpVector& rhs) {
+  const size_t stride = size_t(bw) + 1;
+  std::vector<double> L(size_t(n) * stride, 0.0);
+  auto at = [&](HighsInt i, HighsInt j) -> double& {
+    return L[size_t(i) * stride + (i - j)];
+  };
+  for (HighsInt i = 0; i < n; ++i) {
+    for (HighsInt el = q.start[i]; el < q.start[i + 1]; ++el) {
+      const HighsInt j = q.index[el];
+      if (j <= i) at(i, j) = q.value[el];
+    }
+    const HighsInt lo = std::max(HighsInt(0), i - bw);
+    for (HighsInt j = lo; j <= i; ++j) {
+      double sum = 0;
+      for (HighsInt k = lo; k < j; ++k) sum += at(i, k) * at(j, k);
+      double v = at(i, j) - sum;
+      if (j == i && !(v > 0)) return false;
+      at(i, j) = j == i ? std::sqrt(v) : v / at(j, j);
+    }
+  }
+  for (HighsInt i = 0; i < n; ++i) {
+    double sum = 0;
+    for (HighsInt j = std::max(HighsInt(0), i - bw); j < i; ++j)
+      sum += rhs.value[j] * at(i, j);
+    rhs.value[i] = (rhs.value[i] - sum) / at(i, i);
+  }
+  for (HighsInt i = n - 1; i >= 0; --i) {
+    rhs.value[i] /= at(i, i);
+    for (HighsInt j = std::max(HighsInt(0), i - bw); j < i; ++j)
+      rhs.value[j] -= rhs.value[i] * at(i, j);
+  }
+  return true;
+}
+
+// Return n to use dense storage for small or wide problems. Measure
+// the full structural bandwidth without dropping small coefficients.
+static HighsInt initialHalfBand(const MatrixBase& q, HighsInt n) {
+  if (q.isOracle() || q.num_col != n || n < 32) return n;
+  HighsInt bw = 0;
+  for (HighsInt i = 0; i < n; ++i) {
+    for (HighsInt el = q.start[i]; el < q.start[i + 1]; ++el) {
+      bw = std::max(bw, std::abs(i - q.index[el]));
+      if (bw > n / 4) return n;
+    }
+  }
+  return bw;
+}
 
 static void computeStartingPointBounded(Instance& instance, Settings& settings,
                                         Statistics& stats,
@@ -24,7 +77,9 @@ static void computeStartingPointBounded(Instance& instance, Settings& settings,
   QpVector res = -instance.c;
   MatrixBase& hessian = instance.Q.mat;
   assert(res.dim == dim);
-  if (hessian.isDiagonal()) {
+  const bool diagonal = hessian.isDiagonal();
+  const HighsInt bw = diagonal ? dim : initialHalfBand(hessian, dim);
+  if (diagonal) {
     // Diagonal Hessian
     for (HighsInt iRow = 0; iRow < dim; iRow++) {
       double value = hessian.diagonal(iRow);
@@ -33,6 +88,11 @@ static void computeStartingPointBounded(Instance& instance, Settings& settings,
         return;
       }
       res.value[iRow] /= value;
+    }
+  } else if (bw < dim) {
+    if (!solveBandedStart(hessian, dim, bw, res)) {
+      modelstatus = QpModelStatus::kNonConvex;
+      return;
     }
   } else {
     // General Hessian: compute Cholesky factorization of Q

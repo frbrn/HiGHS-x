@@ -153,6 +153,19 @@ class HEkkPrimal {
   // Nonbasic free column data.
   HighsInt num_free_col;
   HSet nonbasic_free_col_set;
+  // Phase 2 only. A block with mixed pricing weights is scanned as usual.
+  struct PriceBlock {
+    bool dirty = true;
+    bool unit = true;
+    HighsInt winner = -1;
+    double score = 0.0;
+  };
+  static constexpr HighsInt priceBlockSize = 128;
+  vector<PriceBlock> price_blocks_;
+  void invalidatePrice(HighsInt col) {
+    if (!price_blocks_.empty())
+      price_blocks_[col / priceBlockSize].dirty = true;
+  }
   // Hyper-sparse CHUZC data
   bool use_hyper_chuzc = false;
   bool initialise_hyper_chuzc;

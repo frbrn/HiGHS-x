@@ -375,6 +375,7 @@ void HEkkPrimal::initialiseInstance() {
 }
 
 void HEkkPrimal::initialiseSolve() {
+  price_blocks_.clear();
   // Copy values of simplex solver options to primal simplex options
   primal_feasibility_tolerance =
       ekk_instance_.options_->primal_feasibility_tolerance;
@@ -685,6 +686,7 @@ void HEkkPrimal::cleanup() {
 }
 
 void HEkkPrimal::rebuild() {
+  price_blocks_.clear();
   HighsSimplexInfo& info = ekk_instance_.info_;
   HighsSimplexStatus& status = ekk_instance_.status_;
   // Clear taboo flag from any bad basis changes
@@ -1054,15 +1056,65 @@ void HEkkPrimal::chooseColumn(const bool hyper_sparse) {
         }
       }
     }
-    // Now look at other columns
-    for (HighsInt iCol = 0; iCol < num_tot; iCol++) {
-      double dual_infeasibility = -nonbasicMove[iCol] * workDual[iCol];
-      if (dual_infeasibility > dual_feasibility_tolerance &&
-          dual_infeasibility * dual_infeasibility >
-              best_measure * edge_weight_[iCol]) {
-        variable_in = iCol;
-        best_measure =
-            dual_infeasibility * dual_infeasibility / edge_weight_[iCol];
+    // Cache exact winners for unit-weight blocks, preserving first ties.
+    // Free columns, taboo changes and steepest-edge pricing use the old path.
+    if (solve_phase == kSolvePhase2 && num_tot >= 4096 && !num_free_col &&
+        !num_nonbasic_free_col &&
+        edge_weight_mode != EdgeWeightMode::kSteepestEdge &&
+        !ekk_instance_.tabooBadBasisChange()) {
+      if (price_blocks_.empty())
+        price_blocks_.resize(1 + (num_tot - 1) / priceBlockSize);
+      for (HighsInt begin = 0; begin < num_tot;) {
+        PriceBlock& block = price_blocks_[begin / priceBlockSize];
+        const HighsInt end =
+            begin + std::min(HighsInt(priceBlockSize), num_tot - begin);
+        if (block.dirty) {
+          block.dirty = false;
+          block.unit = true;
+          block.winner = -1;
+          block.score = 0.0;
+          for (HighsInt j = begin; j < end; ++j) {
+            if (edge_weight_[j] != 1.0) {
+              block.unit = false;
+              break;
+            }
+            const double d = -nonbasicMove[j] * workDual[j];
+            if (d > dual_feasibility_tolerance && d * d > block.score) {
+              block.winner = j;
+              block.score = d * d;
+            }
+          }
+        }
+        if (block.unit) {
+          if (block.score > best_measure) {
+            best_measure = block.score;
+            variable_in = block.winner;
+          }
+        } else {
+          for (HighsInt j = begin; j < end; ++j) {
+            const double d = -nonbasicMove[j] * workDual[j];
+            if (d > dual_feasibility_tolerance &&
+                d * d > best_measure * edge_weight_[j]) {
+              variable_in = j;
+              best_measure = d * d / edge_weight_[j];
+            }
+          }
+        }
+        // Advance to the clamped end, even in a partial final block.
+        begin = end;
+      }
+    } else {
+      price_blocks_.clear();
+      // Now look at other columns
+      for (HighsInt iCol = 0; iCol < num_tot; iCol++) {
+        double dual_infeasibility = -nonbasicMove[iCol] * workDual[iCol];
+        if (dual_infeasibility > dual_feasibility_tolerance &&
+            dual_infeasibility * dual_infeasibility >
+                best_measure * edge_weight_[iCol]) {
+          variable_in = iCol;
+          best_measure =
+              dual_infeasibility * dual_infeasibility / edge_weight_[iCol];
+        }
       }
     }
     analysis->simplexTimerStop(ChuzcPrimalClock);
@@ -1101,6 +1153,7 @@ bool HEkkPrimal::useVariableIn() {
   // infeasibility) will be wrong, but there's a big tolerance on
   // this in debugSimplex. Have to be careful (below) if the computed
   // dual value is no longer a dual infeasibility
+  invalidatePrice(variable_in);
   info.workDual_[variable_in] = computed_theta_dual;
   // Reassign theta_dual to be the computed value
   theta_dual = info.workDual_[variable_in];
@@ -1431,6 +1484,9 @@ void HEkkPrimal::update() {
     numericalTrouble = 0;
     info.workValue_[variable_in] = value_in;
     assert(ekk_instance_.basis_.nonbasicMove_[variable_in] == move_in);
+    // Keep the invalidation adjacent to the write, even if the earlier
+    // reduced-cost correction is ever moved or skipped.
+    invalidatePrice(variable_in);
     ekk_instance_.basis_.nonbasicMove_[variable_in] = -move_in;
   } else {
     // Adjust perturbation if leaving equation
@@ -1767,17 +1823,23 @@ void HEkkPrimal::updateDual() {
   //  const vector<HighsInt>& nonbasicMove =
   //  ekk_instance_.basis_.nonbasicMove_;
   // Update the duals
+  // This dirty set also covers the following Devex update (same two
+  // index lists) and both changes of move in updatePivots.
   theta_dual = workDual[variable_in] / alpha_col;
   for (HighsInt iEl = 0; iEl < row_ap.count; iEl++) {
     HighsInt iCol = row_ap.index[iEl];
+    invalidatePrice(iCol);
     workDual[iCol] -= theta_dual * row_ap.array[iCol];
   }
   for (HighsInt iEl = 0; iEl < row_ep.count; iEl++) {
     HighsInt iRow = row_ep.index[iEl];
     HighsInt iCol = iRow + num_col;
+    invalidatePrice(iCol);
     workDual[iCol] -= theta_dual * row_ep.array[iRow];
   }
   // Dual for the pivot
+  invalidatePrice(variable_in);
+  invalidatePrice(variable_out);
   workDual[variable_in] = 0;
   workDual[variable_out] = -theta_dual;
 
@@ -2277,6 +2339,7 @@ void HEkkPrimal::basicFeasibilityChangePrice() {
 }
 
 void HEkkPrimal::initialiseDevexFramework() {
+  price_blocks_.clear();
   edge_weight_.assign(num_tot, 1.0);
   devex_index_.assign(num_tot, 0);
   for (HighsInt iCol = 0; iCol < num_tot; iCol++) {

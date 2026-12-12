@@ -131,3 +131,46 @@ TEST_CASE("Ekk-excessive-primal-value", "[highs_test_ekk]") {
 
   highs.resetThreadScheduler(true);
 }
+
+TEST_CASE("Primal pricing across unit-weight block boundaries",
+          "[structured]") {
+  // One slack makes num_tot = n + 1. Equal costs force ties across
+  // blocks, with many bound flips before the final fractional pivot.
+  for (HighsInt n : {4094, 4095, 4096, 4223, 4224}) {
+    for (HighsInt rule : {0, 1}) {
+      CAPTURE(n, rule);
+      HighsLp lp;
+      lp.num_col_ = n;
+      lp.num_row_ = 1;
+      lp.col_cost_.assign(n, -1);
+      lp.col_lower_.assign(n, 0);
+      lp.col_upper_.assign(n, 1);
+      lp.row_lower_ = {-kHighsInf};
+      lp.row_upper_ = {2100.5};
+      lp.a_matrix_.format_ = MatrixFormat::kColwise;
+      lp.a_matrix_.start_.resize(n + 1);
+      for (HighsInt i = 0; i <= n; ++i) lp.a_matrix_.start_[i] = i;
+      lp.a_matrix_.index_.assign(n, 0);
+      lp.a_matrix_.value_.assign(n, 1);
+      Highs highs;
+      highs.setOptionValue("output_flag", false);
+      highs.setOptionValue("presolve", "off");
+      highs.setOptionValue("simplex_strategy", kSimplexStrategyPrimal);
+      REQUIRE(highs.setOptionValue("simplex_primal_edge_weight_strategy",
+                                   rule) == HighsStatus::kOk);
+      REQUIRE(highs.passModel(lp) == HighsStatus::kOk);
+      auto solve = [&](double expected) {
+        REQUIRE(highs.run() == HighsStatus::kOk);
+        REQUIRE(highs.getModelStatus() == HighsModelStatus::kOptimal);
+        REQUIRE(highs.getObjectiveValue() == expected);
+      };
+      solve(-2100.5);
+      REQUIRE(highs.changeColCost(n - 1, -3) == HighsStatus::kOk);
+      solve(-2102.5);
+      REQUIRE(highs.getSolution().col_value[n - 1] == 1);
+      REQUIRE(highs.changeColBounds(n - 1, 0, 0) == HighsStatus::kOk);
+      solve(-2100.5);
+      REQUIRE(highs.getSolution().col_value[n - 1] == 0);
+    }
+  }
+}

@@ -8,6 +8,7 @@
 #ifndef __SRC_LIB_MATRIX_HPP__
 #define __SRC_LIB_MATRIX_HPP__
 
+#include <algorithm>
 #include <cassert>
 #include <vector>
 
@@ -148,6 +149,36 @@ struct MatrixBase {
 
   QpVector& mat_vec_seq(const QpVector& other, QpVector& target) const {
     target.reset();
+    // Record short scatter operations in the already allocated index
+    // array. Repeated visits and exact cancellation are allowed. Sort
+    // after adding, retaining the original order of floating-point sums.
+    if (num_col > 0 && !isOracle() && other.num_nz <= target.dim / 64) {
+      HighsInt remaining = target.dim / 64;
+      for (HighsInt j = 0; j < other.num_nz && remaining >= 0; ++j) {
+        const HighsInt col = other.index[j];
+        remaining -= start[col + 1] - start[col];
+      }
+      if (remaining >= 0) {
+        HighsInt count = 0;
+        for (HighsInt j = 0; j < other.num_nz; ++j) {
+          const HighsInt col = other.index[j];
+          for (HighsInt k = start[col]; k < start[col + 1]; ++k) {
+            const HighsInt row = index[k];
+            target.value[row] += value[k] * other.value[col];
+            target.index[count++] = row;
+          }
+        }
+        std::sort(target.index.begin(), target.index.begin() + count);
+        HighsInt prev = -1;
+        for (HighsInt j = 0; j < count; ++j) {
+          const HighsInt row = target.index[j];
+          if (row != prev && target.value[row] != 0.0)
+            target.index[target.num_nz++] = row;
+          prev = row;
+        }
+        return target;
+      }
+    }
     if (this->num_col > 0) {
       for (HighsInt i = 0; i < other.num_nz; i++) {
         HighsInt col = other.index[i];

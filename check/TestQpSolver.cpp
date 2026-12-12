@@ -4,6 +4,7 @@
 #include "HCheckConfig.h"
 #include "Highs.h"
 #include "catch.hpp"
+#include "qpsolver/ratiotest.hpp"
 
 const bool dev_run = false;
 const double inf = kHighsInf;
@@ -1723,4 +1724,128 @@ TEST_CASE("issue-3835", "[qpsolver]") {
   REQUIRE(h.run() == HighsStatus::kOk);
 
   h.resetGlobalScheduler(true);
+}
+
+TEST_CASE("Bounded QP across band storage thresholds", "[structured]") {
+  for (HighsInt n : {31, 32, 65}) {
+    for (HighsInt b : {HighsInt(1), n / 4, n / 4 + 1}) {
+      CAPTURE(n, b);
+      HighsModel model;
+      HighsLp& lp = model.lp_;
+      lp.num_col_ = n;
+      lp.num_row_ = 0;
+      lp.col_lower_.assign(n, 0);
+      lp.col_upper_.assign(n, 1);
+      lp.col_cost_.assign(n, 0);
+      lp.a_matrix_.start_.assign(n + 1, 0);
+      HighsHessian& q = model.hessian_;
+      q.dim_ = n;
+      q.format_ = HessianFormat::kTriangular;
+      q.start_.clear();
+      // Construct c = -Qx for a known interior minimizer.
+      auto x = [](HighsInt i) { return (1 + i % 5) / 8.0; };
+      for (HighsInt i = 0; i < n; ++i) {
+        q.start_.push_back(q.index_.size());
+        q.index_.push_back(i);
+        q.value_.push_back(4);
+        lp.col_cost_[i] -= 4 * x(i);
+        if (i + b < n) {
+          q.index_.push_back(i + b);
+          q.value_.push_back(-1);
+          lp.col_cost_[i] += x(i + b);
+          lp.col_cost_[i + b] += x(i);
+        }
+      }
+      q.start_.push_back(q.index_.size());
+      Highs highs;
+      highs.setOptionValue("output_flag", false);
+      REQUIRE(highs.setOptionValue("solver", kQpAsmString) == HighsStatus::kOk);
+      REQUIRE(highs.setOptionValue("presolve", "off") == HighsStatus::kOk);
+      REQUIRE(highs.setOptionValue("qp_regularization_value", 0.0) ==
+              HighsStatus::kOk);
+      REQUIRE(highs.passModel(model) == HighsStatus::kOk);
+      REQUIRE(highs.run() == HighsStatus::kOk);
+      REQUIRE(highs.getModelStatus() == HighsModelStatus::kOptimal);
+      for (HighsInt i = 0; i < n; ++i)
+        REQUIRE(std::abs(highs.getSolution().col_value[i] - x(i)) < 1e-8);
+
+      // A positive diagonal does not guarantee positive definiteness.
+      // Force a negative Cholesky pivot on both sides of the cutoff.
+      q.value_[1] = 5;
+      REQUIRE(highs.passModel(model) == HighsStatus::kOk);
+      REQUIRE(highs.run() == HighsStatus::kError);
+      REQUIRE(highs.getModelStatus() == HighsModelStatus::kSolveError);
+    }
+  }
+}
+
+TEST_CASE("Two-pass ratio test preserves dense pivot ties", "[structured]") {
+  const HighsInt n = 128;
+  Instance inst(n, n);
+  inst.var_lo.assign(n, -1);
+  inst.var_up.assign(n, 1);
+  inst.var_up[3] = kHighsInf;
+  inst.con_lo.assign(n, -1);
+  inst.con_up.assign(n, 1);
+  Statistics stats;
+  Runtime rt(inst, stats);
+  rt.settings.ratiotest = RatiotestStrategy::TwoPass;
+  rt.relaxed_for_ratiotest = ratiotest_relax_instance(rt);
+  QpVector p(n), rows(n);
+  auto put = [](QpVector& v, HighsInt i, double d) {
+    v.index[v.num_nz++] = i;
+    v.value[i] = d;
+  };
+  put(rows, 99, -2);
+  put(rows, 4, 2);
+  put(p, 3, 10);
+  REQUIRE(ratiotest(rt, p, rows, 1).limitingconstraint == 99);
+  put(p, 70, -2);
+  put(p, 6, 2);
+  REQUIRE(ratiotest(rt, p, rows, 0.25).limitingconstraint == -1);
+  // Pad with explicit zeros across the sparse/dense threshold.
+  for (HighsInt i = 0; i <= 27; ++i) {
+    const auto r = ratiotest(rt, p, rows, 1);
+    REQUIRE(r.limitingconstraint == n + 70);
+    REQUIRE(r.nowactiveatlower);
+    REQUIRE(r.alpha == 0.5);
+    put(rows, 10 + i, 0);
+  }
+}
+
+TEST_CASE("QP sparse scatter preserves order and resets output",
+          "[structured]") {
+  Instance inst(3, 320);
+  auto& a = inst.A.mat;
+  a.start = {0, 2, 5, 6};
+  a.index = {7, 319, 1, 7, 319, 2};
+  a.value = {1, 2, 3, -1, 4, 5};
+  QpVector x(3), y(320);
+  x.index = {1, 0, 2};
+  x.value = {1, 1, 1};
+  for (HighsInt nz : {3, 2, 0, 2}) {
+    x.num_nz = nz;
+    a.mat_vec_seq(x, y);
+    REQUIRE(y.num_nz == (nz == 0 ? 0 : nz));
+    REQUIRE(y.value[7] == 0);
+    REQUIRE(y.value[2] == (nz == 3 ? 5 : 0));
+    REQUIRE(y.value[1] == (nz ? 3 : 0));
+    REQUIRE(y.value[319] == (nz ? 6 : 0));
+    if (nz) {
+      REQUIRE(y.index[0] == 1);
+      REQUIRE(y.index[nz - 1] == 319);
+      if (nz == 3) REQUIRE(y.index[1] == 2);
+    }
+  }
+
+  // Sorting the input columns before accumulation would lose the unit.
+  a.start = {0, 1, 2, 3};
+  a.index = {8, 8, 8};
+  a.value = {1e20, 1, -1e20};
+  x.index = {2, 0, 1};
+  x.num_nz = 3;
+  a.mat_vec_seq(x, y);
+  REQUIRE(y.num_nz == 1);
+  REQUIRE(y.index[0] == 8);
+  REQUIRE(y.value[8] == 1);
 }
