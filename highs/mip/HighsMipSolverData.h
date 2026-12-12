@@ -10,6 +10,7 @@
 #define HIGHS_MIP_SOLVER_DATA_H_
 
 #include <atomic>
+#include <tuple>
 #include <vector>
 
 #include "mip/HighsCliqueTable.h"
@@ -296,6 +297,28 @@ struct HighsMipSolverData {
   void reportOriginalPresolvedCol(
       const HighsInt original_col,
       const std::vector<double>& presolved_solution);
+};
+
+// One shifting invocation owns the candidate and its ordered violations.
+// The model, row bounds and feasibility tolerance are fixed for its lifetime.
+class HighsShiftingRows {
+ public:
+  using Violations = std::vector<std::tuple<HighsInt, HighsInt, double>>;
+
+  HighsShiftingRows(const HighsMipSolverData& data,
+                    const std::vector<double>& point);
+
+  const std::vector<double>& solution() const { return solution_; }
+  const Violations& violations() const { return violations_; }
+  void setValue(HighsInt col, double value);
+
+ private:
+  const HighsMipSolverData& data_;
+  std::vector<double> solution_;
+  Violations violations_;
+  Violations next_;
+  std::vector<HighsInt> touched_;
+  std::vector<HighsCDouble> activity_;
 };
 
 #endif

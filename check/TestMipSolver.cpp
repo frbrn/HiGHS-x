@@ -3012,3 +3012,119 @@ TEST_CASE("issue-3768", "[highs_test_mip_solver]") {
   REQUIRE(h.getModelStatus() == HighsModelStatus::kOptimal);
   h.resetThreadScheduler(true);
 }
+
+TEST_CASE("MIP-shifting-row-refresh", "[highs_test_mip_solver][mipfast]") {
+  // Unsorted columns, both senses, an empty column and cancellation. Column
+  // 1 is exactly at the sparse cutoff and column 3 touches every other row.
+  for (const HighsInt ncols : {7, 64}) {
+    HighsLp lp;
+    lp.num_col_ = ncols;
+    lp.num_row_ = 24;
+    lp.col_cost_.assign(ncols, 0.0);
+    lp.col_lower_.assign(ncols, -10.0);
+    lp.col_upper_.assign(ncols, 10.0);
+    lp.integrality_.assign(ncols, HighsVarType::kContinuous);
+    lp.integrality_.back() = HighsVarType::kInteger;
+    lp.row_lower_.assign(lp.num_row_, 0.0);
+    lp.row_upper_.assign(lp.num_row_, 0.0);
+    lp.row_lower_[8] = -kHighsInf;
+    lp.row_upper_[12] = kHighsInf;
+    lp.row_lower_[7] = 1.0;
+    lp.row_upper_[7] = kHighsInf;
+    HighsSparseMatrix& a = lp.a_matrix_;
+    a.format_ = MatrixFormat::kColwise;
+    a.num_row_ = lp.num_row_;
+    a.num_col_ = lp.num_col_;
+    a.start_ = {0, 1, 4, 5, 17, 17, 18, 19};
+    a.index_ = {0, 21, 0, 3, 0, 22, 20, 18, 16, 14, 12, 10, 8, 6, 4, 2,
+                0, 15, 21};
+    a.value_ = {1e14, -1, 1, 2, -1e14, 2, -3, 1, 4, 5, -6, 7, -8, 9, -10,
+                11, 1, 1, 0.25};
+    // With 64 columns the very wide fallback should be used.
+    a.start_.resize(ncols + 1, 19);
+    Highs highs;
+    highs.setOptionValue("output_flag", false);
+    HighsCallback callback(&highs);
+    HighsSolution solution;
+    HighsMipSolver solver(callback, highs.getOptions(), lp, solution);
+    solver.mipdata_.reset(new HighsMipSolverData(solver));
+    HighsMipSolverData& data = *solver.mipdata_;
+    data.feastol = 1e-6;
+    data.setupDomainPropagation();
+
+    std::vector<double> x(ncols, 0.0);
+    x[0] = x[2] = 1.0;
+    HighsShiftingRows candidate(data, x);
+    HighsShiftingRows independent(data, x);
+    const auto initial = data.getInfeasibleRows(x);
+    REQUIRE(initial.size() == 1);
+    REQUIRE(std::get<0>(initial[0]) == 7);
+    REQUIRE(std::get<1>(initial[0]) == -1);
+    const auto change = [&](HighsInt col, double value) {
+      x[col] = value;
+      candidate.setValue(col, value);
+      REQUIRE(candidate.solution() == x);
+      REQUIRE(candidate.violations() == data.getInfeasibleRows(x));
+    };
+    change(1, data.feastol);
+    REQUIRE(std::get<0>(candidate.violations().front()) == 3);
+    change(1, std::nextafter(data.feastol, 1.0));
+    REQUIRE(std::get<0>(candidate.violations().front()) == 0);
+    REQUIRE(std::get<1>(candidate.violations().front()) == 1);
+    REQUIRE(std::get<2>(candidate.violations().front()) == x[1]);
+    change(3, -0.0);
+    change(1, -std::nextafter(data.feastol, 1.0));
+    REQUIRE(std::get<1>(candidate.violations().front()) == -1);
+    change(3, 0.75);
+    change(4, 3.0);
+    change(1, 0.0);
+    change(3, 0.0);
+    REQUIRE(candidate.violations() == initial);
+    // Alternate insertions, removals, sign flips and repeated assignments.
+    HighsRandom random(42);
+    for (HighsInt step = 0; step < 2000; ++step) {
+      const HighsInt col = random.integer(7);
+      const double value = step % 3 == 0 ? 0.0 : (random.integer(33) - 16) / 7.0;
+      change(col, value);
+    }
+    REQUIRE(independent.violations() == initial);
+    REQUIRE(independent.solution()[1] == 0.0);
+    highs.resetThreadScheduler(true);
+  }
+}
+
+// Numerical reproductions from ERGO-Code/HiGHS issues #3387 and #3633.
+TEST_CASE("MIP-issue-3387-and-3633", "[highs_test_mip_solver][mipfast]") {
+  for (const HighsInt issue : {3387, 3633}) {
+    // #3387 has g <= 1 and 560 + 779 + 131 = 1470 gives g = 1.
+    // #3633 has optimum 22.5. Limits 7 and 8 used to crash in transpose.
+    for (const HighsInt limit : {-2, -1, 7, 8}) {
+      if (issue == 3387 && limit >= 0) continue;
+      CAPTURE(issue);
+      CAPTURE(limit);
+      Highs highs;
+      highs.setOptionValue("output_flag", false);
+      REQUIRE(highs.setOptionValue("threads", 1) == HighsStatus::kOk);
+      if (limit == -2)
+        REQUIRE(highs.setOptionValue("presolve", "off") == HighsStatus::kOk);
+      if (limit >= 0)
+        REQUIRE(highs.setOptionValue("presolve_reduction_limit", limit) ==
+                HighsStatus::kOk);
+      const std::string path = std::string(HIGHS_DIR) + "/check/instances/" +
+                               "issue-" + std::to_string(issue) + ".mps";
+      REQUIRE(highs.readModel(path) == HighsStatus::kOk);
+      REQUIRE(highs.run() == HighsStatus::kOk);
+      REQUIRE(highs.getModelStatus() == HighsModelStatus::kOptimal);
+      const double optimum = issue == 3387 ? 1.0 : 22.5;
+      REQUIRE(std::abs(highs.getObjectiveValue() - optimum) < 1e-8);
+      REQUIRE(std::abs(highs.getInfo().mip_dual_bound - optimum) < 1e-8);
+      bool valid, integral, feasible;
+      REQUIRE(highs.assessPrimalSolution(valid, integral, feasible) ==
+              HighsStatus::kOk);
+      REQUIRE(valid);
+      REQUIRE(integral);
+      REQUIRE(feasible);
+      highs.resetThreadScheduler(true);
+    }
+  }
+}

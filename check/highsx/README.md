@@ -31,3 +31,43 @@ sh check/highsx/compare.sh build-x ../HiGHS build-stock build-x/comparison
 - For the independent cache model checks run `python3 check/highsx/proof.py` with the z3-solver Python package. These are lemmas about the model, not a formal verification of the C++ implementation.
 
 The unpadded warm start for issue 3818 with seed zero still cycles on this branch. Its regression at three iteration limits lives with the simplex fix on the separate correctness branch.
+
+## MIP shifting
+
+A shift changes at most one variable. The candidate and its ordered list of
+violations belong to a single invocation of the heuristic. With fixed bounds,
+matrix and tolerance, every row outside the changed column has exactly the
+same inputs. Recompute incident rows in their original order, retaining the
+untouched violations. This avoids accumulating floating-point deltas.
+
+When a column touches more than one eighth of the rows, recompute by column.
+The transpose used for the full scan stores terms in that same column order.
+Only exact zeros can be skipped. Multiplication by zero and compensated addition
+of that zero leave the numerical sum unchanged for ordinary finite coefficients.
+Signed zeros cannot affect either strict bound test. The full scan remains the
+fallback for very wide matrices and coefficients that could overflow the split
+in compensated multiplication. The one-eighth cutoff is a performance choice.
+Neither path changes feasibility tolerances, row order or random choices.
+
+The standard unit suite includes 4,000 seeded updates, cancellation and tolerance
+boundary checks, two independent candidates, and the numerical models from
+[issue 3387](https://github.com/ERGO-Code/HiGHS/issues/3387) and
+[issue 3633](https://github.com/ERGO-Code/HiGHS/issues/3633). Both run with
+default presolve and presolve disabled. The second also runs with presolve
+reduction limits 7 and 8.
+
+Use the release static build above to run the targeted tests and the optional
+synthetic benchmark on Linux with GCC.
+
+```sh
+build-x/bin/unit_tests '[mipfast],issue-3478,test-substitute-zero-scale'
+g++ -std=c++11 -O3 -DNDEBUG -ffp-contract=off -Ihighs -Iextern -Ibuild-x \
+  check/highsx/shifting.cpp build-x/lib/libhighs.a -lz -pthread -ldl \
+  -o build-x/shifting
+build-x/shifting
+```
+
+The benchmark alternates execution order and compares the point and every
+ordered violation after each of 960 local and 240 widespread changes. A mismatch
+returns a nonzero exit status. Timings exclude initialisation and the comparisons.
+They measure row checks only. There is no speed threshold in the test suite.

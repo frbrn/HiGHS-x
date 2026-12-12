@@ -7,6 +7,7 @@
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 #include "mip/HighsMipSolverData.h"
 
+#include <algorithm>
 #include <random>
 #include <sstream>
 
@@ -189,30 +190,92 @@ bool HighsMipSolverData::checkSolution(
   return true;
 }
 
-std::vector<std::tuple<HighsInt, HighsInt, double>>
-HighsMipSolverData::getInfeasibleRows(
+static double shiftingRowActivity(const HighsMipSolverData& data,
+                                  const std::vector<double>& solution,
+                                  HighsInt row) {
+  HighsCDouble activity = 0.0;
+  for (HighsInt j = data.ARstart_[row]; j != data.ARstart_[row + 1]; ++j)
+    activity += static_cast<HighsCDouble>(solution[data.ARindex_[j]]) *
+                data.ARvalue_[j];
+  return static_cast<double>(activity);
+}
+
+static void appendRowViolations(const HighsMipSolverData& data, HighsInt row,
+                                double activity,
+                                HighsShiftingRows::Violations& rows) {
+  const double upper = data.mipsolver.rowUpper(row);
+  const double lower = data.mipsolver.rowLower(row);
+  if (activity > upper + data.feastol)
+    rows.emplace_back(row, +1, std::abs(activity - upper));
+  if (activity < lower - data.feastol)
+    rows.emplace_back(row, -1, std::abs(lower - activity));
+}
+
+HighsShiftingRows::Violations HighsMipSolverData::getInfeasibleRows(
     const std::vector<double>& solution) const {
-  std::vector<std::tuple<HighsInt, HighsInt, double>> infeasibleRows;
-  for (HighsInt i = 0; i != mipsolver.numRow(); ++i) {
-    HighsInt start = ARstart_[i];
-    HighsInt end = ARstart_[i + 1];
+  HighsShiftingRows::Violations rows;
+  for (HighsInt row = 0; row < mipsolver.numRow(); ++row)
+    appendRowViolations(*this, row, shiftingRowActivity(*this, solution, row),
+                        rows);
+  return rows;
+}
 
-    HighsCDouble row_activity_quad = 0.0;
-    for (HighsInt j = start; j != end; ++j)
-      row_activity_quad +=
-          static_cast<HighsCDouble>(solution[ARindex_[j]]) * ARvalue_[j];
+HighsShiftingRows::HighsShiftingRows(const HighsMipSolverData& data,
+                                     const std::vector<double>& point)
+    : data_(data), solution_(point), violations_(data.getInfeasibleRows(point)) {}
 
-    double row_activity = static_cast<double>(row_activity_quad);
-    if (row_activity > mipsolver.rowUpper(i) + feastol) {
-      double difference = std::abs(row_activity - mipsolver.rowUpper(i));
-      infeasibleRows.push_back({i, +1, difference});
+void HighsShiftingRows::setValue(HighsInt col, double value) {
+  solution_[col] = value;
+  const HighsLp& lp = *data_.mipsolver.model_;
+  const HighsSparseMatrix& a = lp.a_matrix_;
+  assert(a.isColwise());
+  const HighsInt begin = a.start_[col];
+  const HighsInt end = a.start_[col + 1];
+  if (begin == end) return;
+
+  // For a widespread change avoid sorting a long list and rebuilding many
+  // rows individually. Visit columns in the order used by highsSparseTranspose
+  // so even cancellation follows exactly the same compensated addition order.
+  if (end - begin > lp.num_row_ / 8) {
+    if (lp.num_col_ > a.numNz() ||
+        !std::all_of(data_.maxAbsRowCoef.begin(), data_.maxAbsRowCoef.end(),
+                     [](double v) { return v <= 1e200; })) {
+      // Very wide matrix, or a coefficient large enough to risk overflow in
+      // HighsCDouble::split even when multiplied by zero.
+      violations_ = data_.getInfeasibleRows(solution_);
+      return;
     }
-    if (row_activity < mipsolver.rowLower(i) - feastol) {
-      double difference = std::abs(mipsolver.rowLower(i) - row_activity);
-      infeasibleRows.push_back({i, -1, difference});
+    activity_.assign(lp.num_row_, HighsCDouble(0.0));
+    for (HighsInt c = 0; c < lp.num_col_; ++c) {
+      if (solution_[c] == 0.0) continue;
+      const HighsCDouble x(solution_[c]);
+      for (HighsInt k = a.start_[c]; k < a.start_[c + 1]; ++k)
+        activity_[a.index_[k]] += x * a.value_[k];
     }
+    violations_.clear();
+    for (HighsInt r = 0; r < lp.num_row_; ++r)
+      appendRowViolations(data_, r, double(activity_[r]), violations_);
+    return;
   }
-  return infeasibleRows;
+
+  // Only incident rows can change. Recompute their entire dot products:
+  // updating a rounded activity by a delta would change borderline decisions.
+  // Column indices need not be sorted. Preserve the original row order since
+  // the heuristic uses both the first violation and random indices into it.
+  touched_.assign(a.index_.begin() + begin, a.index_.begin() + end);
+  std::sort(touched_.begin(), touched_.end());
+  touched_.erase(std::unique(touched_.begin(), touched_.end()), touched_.end());
+  next_.clear();
+  auto old = violations_.begin();
+  for (HighsInt row : touched_) {
+    while (old != violations_.end() && std::get<0>(*old) < row)
+      next_.push_back(*old++);
+    while (old != violations_.end() && std::get<0>(*old) == row) ++old;
+    appendRowViolations(data_, row, shiftingRowActivity(data_, solution_, row),
+                        next_);
+  }
+  next_.insert(next_.end(), old, violations_.end());
+  violations_.swap(next_);
 }
 
 bool HighsMipSolverData::trySolution(const std::vector<double>& solution,

@@ -1197,7 +1197,8 @@ void HighsPrimalHeuristics::shifting(HighsMipWorker& worker,
                                      const std::vector<double>& relaxationsol) {
   if (relaxationsol.size() != static_cast<size_t>(mipsolver.numCol())) return;
 
-  std::vector<double> current_relax_solution = relaxationsol;
+  HighsShiftingRows candidate(*mipsolver.mipdata_, relaxationsol);
+  const auto& current_relax_solution = candidate.solution();
   HighsInt t = 0;
   const HighsLp& currentLp = *mipsolver.model_;
   // LP relaxation instantiation
@@ -1208,8 +1209,7 @@ void HighsPrimalHeuristics::shifting(HighsMipWorker& worker,
       mipsolver.mipdata_->parallelLockActive() ? worker.randgen : this->randgen;
   std::vector<std::pair<HighsInt, double>> current_fractional_integers =
       lprelax.getFractionalIntegers();
-  std::vector<std::tuple<HighsInt, HighsInt, double>> current_infeasible_rows =
-      mipsolver.mipdata_->getInfeasibleRows(current_relax_solution);
+  const auto& current_infeasible_rows = candidate.violations();
   size_t previous_infeasible_rows_size = current_infeasible_rows.size();
   bool hasInfeasibleConstraints = current_infeasible_rows.size() != 0;
   HighsInt iterationsWithoutReductions = 0;
@@ -1353,17 +1353,17 @@ void HighsPrimalHeuristics::shifting(HighsMipWorker& worker,
         }
         // Update current_relax_solution and shift_iterations_set (for not
         // fractional integers)
+        double shifted;
         if (moveValueUp) {
           if (fractionalIntegersReduced) {
-            current_relax_solution[j_min] =
-                std::ceil(x_j_min - mipsolver.mipdata_->feastol);
+            shifted = std::ceil(x_j_min - mipsolver.mipdata_->feastol);
           } else {
             if (currentLp.integrality_[j_min] == HighsVarType::kInteger) {
               // variable is integer and not at the upper bound, so increment
               // by 1.
-              current_relax_solution[j_min] = x_j_min + 1.0;
+              shifted = x_j_min + 1.0;
             } else {
-              current_relax_solution[j_min] = std::min(
+              shifted = std::min(
                   x_j_min + infeasibility / std::abs(aij_min),
                   currentLp.col_upper_[j_min] + mipsolver.mipdata_->feastol);
             }
@@ -1371,15 +1371,14 @@ void HighsPrimalHeuristics::shifting(HighsMipWorker& worker,
           }
         } else {
           if (fractionalIntegersReduced) {
-            current_relax_solution[j_min] =
-                std::floor(x_j_min + mipsolver.mipdata_->feastol);
+            shifted = std::floor(x_j_min + mipsolver.mipdata_->feastol);
           } else {
             if (currentLp.integrality_[j_min] == HighsVarType::kInteger) {
               // variable is integer and not at the lower bound, so decrement
               // by 1.
-              current_relax_solution[j_min] = x_j_min - 1.0;
+              shifted = x_j_min - 1.0;
             } else {
-              current_relax_solution[j_min] = std::max(
+              shifted = std::max(
                   x_j_min - infeasibility / std::abs(aij_min),
                   currentLp.col_lower_[j_min] - mipsolver.mipdata_->feastol);
             }
@@ -1387,6 +1386,7 @@ void HighsPrimalHeuristics::shifting(HighsMipWorker& worker,
             shift_iterations_set[j_min].push_back(-t);
           }
         }
+        candidate.setValue(j_min, shifted);
       }
     } else {
       double xi_max = -1;
@@ -1426,7 +1426,7 @@ void HighsPrimalHeuristics::shifting(HighsMipWorker& worker,
                  HighsInt{1});
       }
       if (sigma != 0) {
-        current_relax_solution[j_min] = x_j_min;
+        candidate.setValue(j_min, x_j_min);
       }
       if (pind_j_min != std::numeric_limits<HighsInt>::max()) {
         current_fractional_integers.erase(current_fractional_integers.begin() +
@@ -1434,8 +1434,6 @@ void HighsPrimalHeuristics::shifting(HighsMipWorker& worker,
         fractionalIntegersReduced = true;
       }
     }
-    current_infeasible_rows =
-        mipsolver.mipdata_->getInfeasibleRows(current_relax_solution);
     hasInfeasibleConstraints = current_infeasible_rows.size() != 0;
     if (current_infeasible_rows.size() < previous_infeasible_rows_size ||
         fractionalIntegersReduced)
