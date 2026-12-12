@@ -47,6 +47,7 @@ if ((NOT FAST_BUILD OR ALL_TESTS) AND NOT (BUILD_EXTRA_UNIT_ONLY))
       TestHighsModel.cpp
       TestHighsParallel.cpp
       TestHighsRbTree.cpp
+      TestHighsX.cpp
       TestHighsSparseMatrix.cpp
       TestHighsVersion.cpp
       TestHiPdlp.cpp

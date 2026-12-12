@@ -31,6 +31,7 @@ test_array = [
   ['test_TestHighsModel', 'TestHighsModel.cpp'],
   ['test_TestHighsParallel', 'TestHighsParallel.cpp'],
   ['test_TestHighsRbTree', 'TestHighsRbTree.cpp'],
+  ['test_TestHighsX', 'TestHighsX.cpp'],
   ['test_TestHighsSparseMatrix', 'TestHighsSparseMatrix.cpp'],
   ['test_TestHighsVersion', 'TestHighsVersion.cpp'],
   ['test_TestHiPdlp', 'TestHiPdlp.cpp'],
