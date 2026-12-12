@@ -181,6 +181,24 @@ HighsStatus solveQpAsm(const HighsOptions& options, HighsTimer& timer,
   settings.nullspace_limit = options.qp_nullspace_limit;
   assert(settings.hessian_regularization_value == kHessianRegularizationValue);
   settings.hessian_regularization_value = options.qp_regularization_value;
+  // With constraints, a linear variable can be a recession direction.
+  // Adding a diagonal shift changes that classification (#3393) and can
+  // move the minimizer substantially (#3331, #3894). Use the original
+  // separable objective by default, retaining nondefault user shifts.
+  const MatrixBase& q = instance.Q.mat;
+  if (instance.num_con && q.num_col && !q.isOracle() && q.isDiagonal()) {
+    settings.diagonal_psd = true;
+    for (HighsInt i = 0; i < q.num_col; ++i) {
+      if (q.start[i + 1] != q.start[i] + 1 || q.index[q.start[i]] != i ||
+          !(q.value[q.start[i]] >= 0)) {
+        settings.diagonal_psd = false;
+        break;
+      }
+    }
+    if (settings.diagonal_psd &&
+        options.qp_regularization_value == kHessianRegularizationValue)
+      settings.hessian_regularization_value = 0;
+  }
   settings.primal_feasibility_tolerance = options.primal_feasibility_tolerance;
 
   // Define the QP model status logging function

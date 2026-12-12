@@ -211,6 +211,7 @@ HighsStatus HEkkDual::solve(const bool pass_force_phase2) {
   //
   // The major solving loop
   //
+  HighsInt previous_phase = kSolvePhaseUnknown;
   while (solve_phase) {
     HighsInt it0 = ekk_instance_.iteration_count_;
     // When starting a new phase the (updated) dual objective function
@@ -238,6 +239,12 @@ HighsStatus HEkkDual::solve(const bool pass_force_phase2) {
       }
     }
     assert(solve_phase == kSolvePhase1 || solve_phase == kSolvePhase2);
+    // Revisiting a basis after switching algorithms or changing phases
+    // is legitimate. Preserve history across restarts of the same phase.
+    if (solve_phase != previous_phase) {
+      ekk_instance_.resetCyclingHistory();
+      previous_phase = solve_phase;
+    }
     if (solve_phase == kSolvePhase1) {
       // Phase 1
       analysis->simplexTimerStart(SimplexDualPhase1Clock);

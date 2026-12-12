@@ -1257,7 +1257,7 @@ TEST_CASE("issue-2489", "[qpsolver]") {
   //
   // Min, x^2/2 + x
   //
-  // 0*x + 0*y <= 1
+  // 0*x + 0*y = 0
   //
   // -10 <= (x, y) <= 10
   //
@@ -1287,10 +1287,10 @@ TEST_CASE("issue-2489", "[qpsolver]") {
              : run_status == HighsStatus::kWarning ? "Warning"
                                                    : "OK");
 
-    // test fails using asm, but succeeds using hipo
-    const HighsStatus expected_status =
-        (solver == kQpAsmString ? HighsStatus::kWarning : HighsStatus::kOk);
-    REQUIRE(run_status == expected_status);
+    REQUIRE(run_status == HighsStatus::kOk);
+    REQUIRE(h.getModelStatus() == HighsModelStatus::kOptimal);
+    REQUIRE(std::abs(h.getObjectiveValue() + 0.5) < 1e-7);
+    REQUIRE(std::abs(h.getSolution().col_value[0] + 1) < 1e-6);
   }
 
   h.resetThreadScheduler(true);

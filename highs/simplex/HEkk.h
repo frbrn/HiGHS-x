@@ -328,6 +328,12 @@ class HEkk {
 
   void updatePivots(const HighsInt variable_in, const HighsInt row_out,
                     const HighsInt move_out);
+  void resetCyclingHistory() {
+    visited_basis_.clear();
+    visited_basis_.insert(basis_.hash);
+    previous_iteration_cycling_detected = -kHighsIInf;
+    clearBadBasisChange(BadBasisChangeReason::kCycling);
+  }
   bool isBadBasisChange(const SimplexAlgorithm algorithm,
                         const HighsInt variable_in, const HighsInt row_out,
                         const HighsInt rebuild_reason);

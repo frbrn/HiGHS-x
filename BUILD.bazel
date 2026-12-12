@@ -192,7 +192,7 @@ cc_library(
         "extern/catch/catch.hpp",
     ],
     copts = ["-Iextern"],
-    data = glob(["check/instances/*"]),
+    data = glob(["check/instances/**"]),
     includes = ["check"],
     deps = [
         ":highs",
@@ -238,6 +238,7 @@ TEST_NAMES = [
     "TestRays",
     "TestSemiVariables",
     "TestSetup",
+    "TestSolverRegressions",
     "TestSolverSelect",
     "TestSort",
     "TestSparseGraphUtils",

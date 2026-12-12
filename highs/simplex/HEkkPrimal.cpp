@@ -136,6 +136,7 @@ HighsStatus HEkkPrimal::solve(const bool pass_force_phase2) {
   // initialise records for primal correction reporting
   localReportIter(true);
   correctPrimal(true);
+  HighsInt previous_phase = kSolvePhaseUnknown;
   while (solve_phase) {
     HighsInt it0 = ekk_instance_.iteration_count_;
     // When starting a new phase the (updated) primal objective function
@@ -158,6 +159,12 @@ HighsStatus HEkkPrimal::solve(const bool pass_force_phase2) {
       }
     }
     assert(solve_phase == kSolvePhase1 || solve_phase == kSolvePhase2);
+    // Revisiting a basis after switching algorithms or changing phases
+    // is legitimate. Preserve history across restarts of the same phase.
+    if (solve_phase != previous_phase) {
+      ekk_instance_.resetCyclingHistory();
+      previous_phase = solve_phase;
+    }
     if (solve_phase == kSolvePhase1) {
       //
       // Phase 1
@@ -289,15 +296,21 @@ HighsStatus HEkkPrimal::solve(const bool pass_force_phase2) {
     // unboundedness. Time/iteration limit return is, of course,
     // possible, as are solver error
     HighsStatus return_status = HighsStatus::kOk;
-    // Switch off any bound perturbation
+    // Removing the primal bound shifts can leave a substantial residual.
+    // In that case allow normal dual cost perturbation once (#3818).
+    // Keep recursive cleanup unperturbed and respect the user multiplier.
     double save_dual_simplex_cost_perturbation_multiplier =
         info.dual_simplex_cost_perturbation_multiplier;
-    info.dual_simplex_cost_perturbation_multiplier = 0;
+    const bool allow_perturbation =
+        save_dual_simplex_cost_perturbation_multiplier > 0 &&
+        !ekk_instance_.dual_simplex_cleanup_level_ &&
+        info.max_primal_infeasibility >= 1e-3;
+    if (!allow_perturbation) info.dual_simplex_cost_perturbation_multiplier = 0;
     HighsInt simplex_strategy = info.simplex_strategy;
     info.simplex_strategy = kSimplexStrategyDualPlain;
     HEkkDual dual_solver(ekk_instance_);
-    HighsStatus call_status = dual_solver.solve(true);
-    // Restore any bound perturbation
+    HighsStatus call_status = dual_solver.solve(!allow_perturbation);
+    // Restore the dual cost perturbation setting.
     info.dual_simplex_cost_perturbation_multiplier =
         save_dual_simplex_cost_perturbation_multiplier;
     info.simplex_strategy = simplex_strategy;
@@ -1443,6 +1456,9 @@ void HEkkPrimal::update() {
   if (solve_phase == kSolvePhase1) {
     // Update primal values
     phase1UpdatePrimal();
+    // The phase-one objective changes when a violation enters or leaves
+    // the sum of infeasibilities (#3769).
+    if (col_basic_feasibility_change.count) ekk_instance_.resetCyclingHistory();
 
     // Update the duals with respect to feasibility changes
     basicFeasibilityChangeUpdateDual();
