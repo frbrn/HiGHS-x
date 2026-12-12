@@ -3794,11 +3794,10 @@ HPresolve::Result HPresolve::detectDominatedCol(
   auto weaklyDominatedCol = [&](HighsInt col, double dualBound, double bound,
                                 double otherBound, const HighsCDouble& dynamism,
                                 HighsInt direction) {
-    // column is weakly dominated if the bounds on the column dual satisfy:
-    // 1. lower bound >= -dual feasibility tolerance (direction =  1) or
-    // 2. upper bound <=  dual feasibility tolerance (direction = -1).
-    if (direction * dualBound < -options->dual_feasibility_tolerance)
-      return Result::kOk;
+    // A small dual violation can accumulate a large objective loss when
+    // the column moves across a wide domain. A fixing needs the correct
+    // sign even if the reduced cost is within the dual tolerance.
+    if (direction * dualBound < 0.0) return Result::kOk;
     if (direction * bound != -kHighsInf) {
       if (logging_on)
         analysis_.startPresolveRuleLog(kPresolveRuleWeaklyDominatedCol);

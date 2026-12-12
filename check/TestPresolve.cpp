@@ -2542,3 +2542,31 @@ TEST_CASE("fix-presolve-sense", "[highs_test_presolve]") {
 
   h.resetThreadScheduler(true);
 }
+
+TEST_CASE("Weakly dominated column with a wide domain", "[presolve]") {
+  // max x - eps*y, x binary, x <= y <= cap.  The tiny marginal cost
+  // becomes significant at the far bound. Reflect y to test both signs.
+  const double cap = 1e7;
+  for (const double eps : {1e-8, 8e-8, 1.01e-7}) {
+    for (const double sign : {1.0, -1.0}) {
+      Highs h;
+      h.setOptionValue("output_flag", false);
+      h.setOptionValue("presolve", "on");
+      h.setOptionValue("mip_rel_gap", 0.0);
+      h.changeObjectiveSense(ObjSense::kMaximize);
+      h.addCol(1.0, 0.0, 1.0, 0, nullptr, nullptr);
+      h.changeColIntegrality(0, HighsVarType::kInteger);
+      h.addCol(-sign * eps, sign > 0 ? 0.0 : -cap, sign > 0 ? cap : 0.0, 0,
+               nullptr, nullptr);
+      const HighsInt index[] = {0, 1};
+      const double value[] = {-1.0, sign};
+      h.addRow(0.0, kHighsInf, 2, index, value);
+      REQUIRE(h.run() == HighsStatus::kOk);
+      REQUIRE(h.getModelStatus() == HighsModelStatus::kOptimal);
+      CHECK(std::abs(h.getObjectiveValue() - (1.0 - eps)) < 1e-10);
+      CHECK(std::abs(h.getInfo().mip_dual_bound - (1.0 - eps)) < 1e-10);
+      CHECK(h.getSolution().col_value[0] == 1.0);
+      CHECK(h.getSolution().col_value[1] == sign);
+    }
+  }
+}
