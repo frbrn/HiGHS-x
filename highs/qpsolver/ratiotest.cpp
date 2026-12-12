@@ -108,11 +108,14 @@ static RatiotestResult ratiotest_twopass(Runtime& runtime, const QpVector& p,
     return result;
   }
 
+  // A smaller pivot cannot win. Check magnitude before loading bounds,
+  // keeping equality eligible for the original last-wins tie rule.
   for (HighsInt i = 0; i < runtime.instance.num_con; i++) {
+    if (!(fabs(rowmove.value[i]) >= fabs(max_pivot))) continue;
     double step_i = step(runtime.rowactivity.value[i], rowmove.value[i],
                          runtime.instance.con_lo[i], runtime.instance.con_up[i],
                          runtime.settings.ratiotest_t);
-    if (fabs(rowmove.value[i]) >= fabs(max_pivot) && step_i <= res1.alpha) {
+    if (step_i <= res1.alpha) {
       max_pivot = rowmove.value[i];
       result.limitingconstraint = i;
       result.alpha = step_i;
@@ -121,10 +124,11 @@ static RatiotestResult ratiotest_twopass(Runtime& runtime, const QpVector& p,
   }
 
   for (HighsInt i = 0; i < runtime.instance.num_var; i++) {
+    if (!(fabs(p.value[i]) >= fabs(max_pivot))) continue;
     double step_i =
         step(runtime.primal.value[i], p.value[i], runtime.instance.var_lo[i],
              runtime.instance.var_up[i], runtime.settings.ratiotest_t);
-    if (fabs(p.value[i]) >= fabs(max_pivot) && step_i <= res1.alpha) {
+    if (step_i <= res1.alpha) {
       max_pivot = p.value[i];
       result.limitingconstraint = runtime.instance.num_con + i;
       result.alpha = step_i;
