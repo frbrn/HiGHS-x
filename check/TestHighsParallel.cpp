@@ -352,19 +352,22 @@ TEST_CASE("AffinityReducedCoreCount", "[parallel]") {
 
   // Restrict affinity to a single core
   cpu_set_t original_set, restricted_set;
-  sched_getaffinity(0, sizeof(original_set), &original_set);
+  REQUIRE(sched_getaffinity(0, sizeof(original_set), &original_set) == 0);
+  // Containers and batch jobs may have no access to CPU 0.
+  int cpu = 0;
+  while (cpu < CPU_SETSIZE && !CPU_ISSET(cpu, &original_set)) ++cpu;
+  REQUIRE(cpu < CPU_SETSIZE);
   CPU_ZERO(&restricted_set);
-  CPU_SET(0, &restricted_set);
-  sched_setaffinity(0, sizeof(restricted_set), &restricted_set);
+  CPU_SET(cpu, &restricted_set);
+  REQUIRE(sched_setaffinity(0, sizeof(restricted_set), &restricted_set) == 0);
 
-  // available_core_count should now report 1
+  // Restore affinity before assertions so a failure cannot affect later tests.
   unsigned int cores = highs::parallel::available_core_count();
+  const int restored = sched_setaffinity(0, sizeof(original_set), &original_set);
+  HighsTaskExecutor::shutdown();
+  REQUIRE(restored == 0);
   REQUIRE(cores == 1);
   REQUIRE(initial_threads >= static_cast<int>(cores));
-
-  // Restore original affinity
-  sched_setaffinity(0, sizeof(original_set), &original_set);
-  HighsTaskExecutor::shutdown();
 }
 #endif
 
