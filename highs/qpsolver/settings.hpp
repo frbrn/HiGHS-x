@@ -36,6 +36,8 @@ struct Settings {
                                     // degeneracy if no larger pivot is found
   double lambda_zero_threshold =
       1e-9;  // used for pricing / optimality checking
+  // An explicit nonnegative diagonal has no cancellation in p'Qp.
+  bool diagonal_psd = false;
   double pQp_zero_threshold =
       1e-7;  // if p'Qp < this, p is determined to not have curvature, a
              // simplex-like iteration is performed.

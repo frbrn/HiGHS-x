@@ -9,6 +9,7 @@
 #define __SRC_LIB_NEWFACTOR_HPP__
 
 #include <cassert>
+#include <limits>
 #include <vector>
 
 #include "matrix.hpp"
@@ -20,6 +21,7 @@ using std::min;
 class CholeskyFactor {
  private:
   bool uptodate = false;
+  bool singular = false;
   HighsInt numberofreduces = 0;
 
   Runtime& runtime;
@@ -74,6 +76,7 @@ class CholeskyFactor {
 
     orig.assign(dim_ns, std::vector<double>(dim_ns, 0.0));
     resize(dim_ns);
+    singular = false;
 
     Matrix temp(dim_ns, 0);
 
@@ -99,6 +102,17 @@ class CholeskyFactor {
           for (size_t k = 0; k < row; k++)
             sum += L[k * current_k_max + row] * L[k * current_k_max + row];
           double d_value = orig[row][row] - sum;
+          // For a known PSD Gram matrix, a vanishing Schur complement
+          // means dependence. Its remaining cross terms are zero too.
+          // Compare to the local dot product scale, not an absolute floor.
+          const double roundoff = 8 * (row + 1) *
+                                  std::numeric_limits<double>::epsilon() *
+                                  (orig[row][row] + sum);
+          if (runtime.settings.diagonal_psd && std::abs(d_value) <= roundoff) {
+            singular = true;
+            L[row * current_k_max + row] = 0;
+            continue;
+          }
           if (d_value <= 0) {
             return QpSolverStatus::NOTPOSITIVDEFINITE;
           }
@@ -106,8 +120,9 @@ class CholeskyFactor {
         } else {
           for (size_t k = 0; k < row; k++)
             sum += (L[k * current_k_max + col] * L[k * current_k_max + row]);
+          const double pivot = L[row * current_k_max + row];
           L[row * current_k_max + col] =
-              (orig[col][row] - sum) / L[row * current_k_max + row];
+              pivot == 0 ? 0 : (orig[col][row] - sum) / pivot;
         }
       }
     }
@@ -127,6 +142,12 @@ class CholeskyFactor {
   QpSolverStatus expand(const QpVector& yp, QpVector& gyp, QpVector& l,
                         QpVector& m, const double curvature) {
     if (!uptodate) {
+      return QpSolverStatus::OK;
+    }
+    // Rank can change after adding or removing a column. The fast
+    // updates assume a nonsingular factor.
+    if (singular) {
+      invalidate();
       return QpSolverStatus::OK;
     }
     double mu = gyp * yp;
@@ -201,7 +222,7 @@ class CholeskyFactor {
     return QpSolverStatus::OK;
   }
 
-  QpSolverStatus solveL(QpVector& rhs) {
+  QpSolverStatus solveL(QpVector& rhs, bool* flat = nullptr) {
     if (!uptodate) {
       // Recompute Cholesky
       QpSolverStatus status = recompute();
@@ -218,7 +239,21 @@ class CholeskyFactor {
         rhs.value[r] -= rhs.value[j] * L[j * current_k_max + r];
       }
 
-      rhs.value[r] /= L[r * current_k_max + r];
+      const double pivot = L[r * current_k_max + r];
+      if (pivot != 0) {
+        rhs.value[r] /= pivot;
+      } else if (flat && std::abs(rhs.value[r]) >
+                             runtime.settings.lambda_zero_threshold) {
+        // Incompatible reduced gradient: solve the transposed system
+        // for a null direction with a strictly improving slope.
+        *flat = true;
+        const double sign = rhs.value[r] > 0 ? 1 : -1;
+        std::fill_n(rhs.value.begin(), rhs.dim, 0.0);
+        rhs.value[r] = sign;
+        break;
+      } else {
+        rhs.value[r] = 0;
+      }
     }
     return QpSolverStatus::OK;
   }
@@ -230,11 +265,12 @@ class CholeskyFactor {
       for (HighsInt j = rhs.dim - 1; j > i; j--) {
         sum += rhs.value[j] * L[i * current_k_max + j];
       }
-      rhs.value[i] = (rhs.value[i] - sum) / L[i * current_k_max + i];
+      const double pivot = L[i * current_k_max + i];
+      if (pivot != 0) rhs.value[i] = (rhs.value[i] - sum) / pivot;
     }
   }
 
-  QpSolverStatus solve(QpVector& rhs) {
+  QpSolverStatus solve(QpVector& rhs, bool& flat) {
     QpSolverStatus status = QpSolverStatus::OK;
     if (!uptodate || (numberofreduces >= runtime.instance.num_var / 2 &&
                       !has_negative_eigenvalue)) {
@@ -242,7 +278,7 @@ class CholeskyFactor {
       status = recompute();
       if (status != QpSolverStatus::OK) return status;
     }
-    status = solveL(rhs);
+    status = solveL(rhs, &flat);
     if (status != QpSolverStatus::OK) return status;
     solveLT(rhs);
 
@@ -315,6 +351,10 @@ class CholeskyFactor {
       return;
     }
     if (!uptodate) {
+      return;
+    }
+    if (singular) {
+      invalidate();
       return;
     }
     numberofreduces++;

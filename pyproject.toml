@@ -1,15 +1,15 @@
 [project.urls]
-"Source Code" = "https://github.com/ERGO-Code/HiGHS"
-"Bug Tracker" = "https://github.com/ERGO-Code/HiGHS/issues"
+"Source Code" = "https://github.com/frbrn/HiGHS-x"
+"Bug Tracker" = "https://github.com/frbrn/HiGHS-x/issues"
 
 [build-system]
-requires = ["scikit-build-core>=0.3.3", "pybind11", "numpy"]
+requires = ["scikit-build-core>=0.10", "pybind11", "numpy"]
 build-backend = "scikit_build_core.build"
 
 [project]
-name = "highspy"
-version = "1.16.1"
-description = "A thin set of pybind11 wrappers to HiGHS"
+name = "highspy_x"
+version = "1.16.1.post1"
+description = "Python bindings for the HiGHS-x fork of HiGHS"
 authors = [{ name = "HiGHS developers", email = "highsopt@gmail.com" }]
 readme = "README.md"
 license = "MIT"
@@ -45,17 +45,13 @@ wheel.expand-macos-universal-tags = true
 # default to the first of ``src/<package>``, ``python/<package>``, or
 # ``<package>`` if they exist.  The prefix(s) will be stripped from the package
 # name inside the wheel.
-wheel.packages = ["highspy/highspy"]
+wheel.packages = []
 
 # Files to include in the SDist even if they are skipped by default. Supports
 # gitignore syntax.
 sdist.include = [
-  "highspy/highs.py",
-  "highspy/__init__.py",
-  "highspy/__init__.pyi",
-  "highspy/py.typed",
-  "highspy/_core/*.pyi",
-  "tests/test_highspy.py",
+  "highspy/highspy",
+  "highspy/tests/test_highspy.py",
   "Version.txt",
   "highs/HConfig.h.in",
   "highs",
@@ -113,14 +109,15 @@ testpaths = ["highspy/tests"]
 norecursedirs = ["check", ".git", "build", "dist", "*.egg-info"]
 
 [tool.cibuildwheel]
-build = "*"
-archs = ["auto64", "auto32"]
+build = "cp310-manylinux_x86_64 cp310-manylinux_aarch64"
+archs = ["native"]
 
 # highspy does not need vcpkg dependencies (avoid unnecessary compile)
 environment = { VCPKG_ROOT = "", VCPKG_INSTALLATION_ROOT = "" }
 
-test-command = "pytest {project}/highspy/tests"
-test-extras = ["test", "numpy"]
+test-command = "python {project}/packaging/check_highspy_x.py --suite"
+test-extras = ["test"]
+test-requires = ["pulp==3.3.2"]
 build-verbosity = 1
 
 [tool.cibuildwheel.macos]
@@ -130,3 +127,6 @@ repair-wheel-command = """
     -e libunwind \
     -w {dest_dir} -v {wheel}
 """
+[tool.cibuildwheel.linux]
+manylinux-x86_64-image = "manylinux_2_28"
+manylinux-aarch64-image = "manylinux_2_28"

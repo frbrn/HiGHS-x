@@ -4,7 +4,7 @@ Callback interface submodule
 
 import typing
 
-import highspy._core
+import highspy_x._core
 import numpy as np
 
 __all__ = [
@@ -34,16 +34,16 @@ class HighsCallbackInput:
     def user_solution(self) -> np.ndarray[typing.Any, np.dtype[np.float64]]: ...
     def __init__(self) -> None: ...
     @typing.overload
-    def setSolution(self, value: np.ndarray[typing.Any, np.dtype[np.float64]]) -> highspy.HighsStatus: ...
+    def setSolution(self, value: np.ndarray[typing.Any, np.dtype[np.float64]]) -> highspy_x.HighsStatus: ...
     @typing.overload
     def setSolution(
         self, index: np.ndarray[typing.Any, np.dtype[np.integer]], value: np.ndarray[typing.Any, np.dtype[np.float64]]
-    ) -> highspy.HighsStatus: ...
-    def repairSolution(self) -> highspy.HighsStatus: ...
+    ) -> highspy_x.HighsStatus: ...
+    def repairSolution(self) -> highspy_x.HighsStatus: ...
 
 class HighsCallbackOutput:
     ipm_iteration_count: int
-    log_type: highspy._core.HighsLogType
+    log_type: highspy_x._core.HighsLogType
     mip_dual_bound: float
     mip_gap: float
     mip_node_count: int

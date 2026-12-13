@@ -86,12 +86,12 @@ static void computerowmove(Runtime& runtime, Basis& basis, QpVector& p,
 static QpVector& computesearchdirection_minor(Runtime& rt, Basis& bas,
                                               CholeskyFactor& cf,
                                               ReducedGradient& redgrad,
-                                              QpVector& p,
+                                              QpVector& p, bool& flat,
                                               QpSolverStatus& status) {
   status = QpSolverStatus::OK;
   QpVector g2 = -redgrad.get();  // TODO PERF: buffer QpVector
   g2.sanitize();
-  status = cf.solve(g2);
+  status = cf.solve(g2, flat);
   if (status != QpSolverStatus::OK)
     return bas.Zprod(g2, p);  // Bogus return to satisfy method definition
   g2.sanitize();
@@ -132,8 +132,12 @@ static QpVector& computesearchdirection_major(
     }
 
   } else {
-    return p.repopulate(yp).scale(-gradient.getGradient().dot(yp));
-    // return -yp;
+    const double slope = gradient.getGradient().dot(yp);
+    // A small improving slope must not shrink the direction below the
+    // norm or ratio-test thresholds. The line search determines the step.
+    if (runtime.settings.diagonal_psd && slope != 0)
+      return p.repopulate(yp).scale(slope < 0 ? 1 : -1);
+    return p.repopulate(yp).scale(-slope);
   }
 }
 
@@ -141,7 +145,8 @@ static double computemaxsteplength(Runtime& runtime, const QpVector& p,
                                    Gradient& gradient, QpVector& buffer_Qp,
                                    bool& zcd) {
   double denominator = p * runtime.instance.Q.mat_vec(p, buffer_Qp);
-  if (fabs(denominator) > runtime.settings.pQp_zero_threshold) {
+  if (fabs(denominator) > runtime.settings.pQp_zero_threshold ||
+      (runtime.settings.diagonal_psd && denominator > 0)) {
     double numerator = -(p * gradient.getGradient());
     if (numerator < 0.0) {
       return 0.0;
@@ -152,6 +157,32 @@ static double computemaxsteplength(Runtime& runtime, const QpVector& p,
     zcd = true;
     return kHighsInf;
   }
+}
+
+// A dependent pivot in the reduced factor is a numerical observation.
+// Before reporting an unbounded separable QP, check an improving ray
+// against the original diagonal and every finite bound. Project away
+// roundoff on curved coordinates, then recompute the row directions.
+static bool diagonalRecessionRay(Runtime& rt, QpVector& ray, QpVector& rows) {
+  auto& inst = rt.instance;
+  for (HighsInt j = 0; j < ray.num_nz; ++j) {
+    const HighsInt i = ray.index[j];
+    if (inst.Q.mat.diagonal(i) > 0) ray.value[i] = 0;
+  }
+  if (!(inst.c.dot(ray) < 0)) return false;
+  inst.A.mat_vec(ray, rows);
+  auto feasible = [](const QpVector& d, const std::vector<double>& lo,
+                     const std::vector<double>& up) {
+    for (HighsInt j = 0; j < d.num_nz; ++j) {
+      const HighsInt i = d.index[j];
+      if (!std::isfinite(d.value[i]) || (d.value[i] > 0 && up[i] < kHighsInf) ||
+          (d.value[i] < 0 && lo[i] > -kHighsInf))
+        return false;
+    }
+    return true;
+  };
+  return feasible(ray, inst.var_lo, inst.var_up) &&
+         feasible(rows, inst.con_lo, inst.con_up);
 }
 
 static QpSolverStatus reduce(Runtime& rt, Basis& basis,
@@ -466,11 +497,13 @@ void Quass::solve(const QpVector& x0, const QpVector& ra, Basis& b0,
       // atfsep is set true and the loop repeats with this
       // condition. In particular, this happens when the current basis
       // is optimal
-      computesearchdirection_minor(runtime, basis, factor, redgrad, p, status);
+      computesearchdirection_minor(runtime, basis, factor, redgrad, p,
+                                   zero_curvature_direction, status);
       if (status != QpSolverStatus::OK) return notOkReturn();
       computerowmove(runtime, basis, p, rowmove);
       tidyup(p, rowmove, basis, runtime);
       runtime.instance.Q.mat_vec(p, buffer_Qp);
+      if (zero_curvature_direction) maxsteplength = kHighsInf;
     }
     if (p.norm2() < runtime.settings.pnorm_zero_threshold ||
         maxsteplength == 0.0 ||
@@ -533,7 +566,11 @@ void Quass::solve(const QpVector& x0, const QpVector& ra, Basis& b0,
         }
       } else {
         if (stepres.alpha == kHighsInf) {
-          // unbounded
+          if (runtime.settings.diagonal_psd &&
+              !diagonalRecessionRay(runtime, p, rowmove)) {
+            runtime.status = QpModelStatus::kUndetermined;
+            return;
+          }
           runtime.status = QpModelStatus::kUnbounded;
           return;
         }

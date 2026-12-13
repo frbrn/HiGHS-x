@@ -80,6 +80,7 @@ if ((NOT FAST_BUILD OR ALL_TESTS) AND NOT (BUILD_EXTRA_UNIT_ONLY))
       TestRunData.cpp
       TestSemiVariables.cpp
       TestSetup.cpp
+      TestSolverRegressions.cpp
       TestSolverSelect.cpp
       TestSort.cpp
       TestSparseGraphUtils.cpp

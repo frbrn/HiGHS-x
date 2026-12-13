@@ -35,6 +35,8 @@ from .highs import Highs, HighsCallback, HighsCallbackEvent, HighspyArray, highs
 
 __all__: list[str] = [
     "HIGHS_VERSION_MAJOR",
+    "HIGHS_X_VERSION",
+    "HIGHS_X_COMMIT",
     "HIGHS_VERSION_MINOR",
     "HIGHS_VERSION_PATCH",
     "BasisValidity",
@@ -85,6 +87,8 @@ __all__: list[str] = [
     "simplex_constants",
 ]
 
+HIGHS_X_VERSION: str
+HIGHS_X_COMMIT: str
 HIGHS_VERSION_MAJOR: int
 HIGHS_VERSION_MINOR: int
 HIGHS_VERSION_PATCH: int
@@ -96,3 +100,6 @@ kHighsUndefined: float
 kSolutionStatusFeasible: _core.SolutionStatus
 kSolutionStatusInfeasible: _core.SolutionStatus
 kSolutionStatusNone: _core.SolutionStatus
+
+
+def alias_as_highspy() -> None: ...

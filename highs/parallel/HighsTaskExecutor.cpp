@@ -13,6 +13,7 @@
 #include <sched.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <fstream>
 #include <set>
 #include <string>
@@ -58,14 +59,14 @@ unsigned int highs::parallel::available_core_count() {
           "/sys/devices/system/cpu/cpu" + std::to_string(cpu) + "/topology/";
       std::ifstream pkg_file(prefix + "physical_package_id");
       std::ifstream core_file(prefix + "core_id");
-      if (!pkg_file.is_open() || !core_file.is_open()) {
-        // Topology files unavailable; fall back
-        CPU_FREE(affinity);
-        return fallback_core_count();
-      }
       int package_id, core_id;
-      pkg_file >> package_id;
-      core_file >> core_id;
+      if (!(pkg_file >> package_id) || !(core_file >> core_id)) {
+        // Even without sysfs, the affinity mask gives a hard upper bound
+        // on the number of cores available to this thread.
+        const unsigned int allowed = CPU_COUNT_S(setsize, affinity);
+        CPU_FREE(affinity);
+        return std::min(allowed, std::max(1u, fallback_core_count()));
+      }
       physical_cores.insert({package_id, core_id});
     }
     CPU_FREE(affinity);

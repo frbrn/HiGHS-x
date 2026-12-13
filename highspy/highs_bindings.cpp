@@ -1663,6 +1663,8 @@ PYBIND11_MODULE(_core, m, py::mod_gil_not_used()) {
   m.attr("kHighsIInf") = kHighsIInf;
   m.attr("kHighsUndefined") = kHighsUndefined;
 
+  m.attr("HIGHS_X_VERSION") = HIGHS_X_VERSION;
+  m.attr("HIGHS_X_COMMIT") = HIGHS_X_COMMIT;
   m.attr("HIGHS_VERSION_MAJOR") = HIGHS_VERSION_MAJOR;
   m.attr("HIGHS_VERSION_MINOR") = HIGHS_VERSION_MINOR;
   m.attr("HIGHS_VERSION_PATCH") = HIGHS_VERSION_PATCH;

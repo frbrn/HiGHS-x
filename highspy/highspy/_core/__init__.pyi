@@ -16,6 +16,8 @@ HighsIntArrayType: TypeAlias = list[int] | numpy.ndarray[typing.Any, numpy.dtype
 
 __all__ = [
     "HIGHS_VERSION_MAJOR",
+    "HIGHS_X_VERSION",
+    "HIGHS_X_COMMIT",
     "HIGHS_VERSION_MINOR",
     "HIGHS_VERSION_PATCH",
     "BasisValidity",
@@ -1116,6 +1118,8 @@ class readonly_ptr_wrapper_double:
     def __init__(self, ptr) -> None: ...
     def to_array(self, size: int) -> numpy.ndarray[typing.Any, numpy.dtype[numpy.float64]]: ...
 
+HIGHS_X_VERSION: str
+HIGHS_X_COMMIT: str
 HIGHS_VERSION_MAJOR: int
 HIGHS_VERSION_MINOR: int
 HIGHS_VERSION_PATCH: int
